@@ -2,20 +2,23 @@ param(
     [string]$DllPath,
     [string]$GamePath,
     [string]$ProfilePath,
-    [switch]$CheckDeps
+    [switch]$CheckDeps,
+    [switch]$ValidateProfile
 )
 
 # R.E.P.O. Offline Mod Validator
-# Validates a compiled mod DLL against the installed game & BepInEx assemblies WITHOUT launching Unity:
+# Validates a compiled mod DLL (or an entire Thunderstore profile) against the installed game & BepInEx assemblies WITHOUT launching Unity:
 #   1. Binary IL Type/Method/Field resolution (catches MissingMethodException, MissingFieldException, TypeLoadException)
 #   2. Harmony [HarmonyPatch] target & Prefix/Postfix parameter validation
 #   3. Traverse reflection field/method name & type validation
 #   4. PhotonView.RPC [PunRPC] target validation
 #   5. Optional Thunderstore dependency freshness & deprecation check (-CheckDeps)
+#   6. Optional full-profile scan across all installed BepInEx plugins (-ValidateProfile)
 #
 # Usage:
 #   .\ValidateMod.ps1
 #   .\ValidateMod.ps1 -CheckDeps
+#   .\ValidateMod.ps1 -ValidateProfile
 #   .\ValidateMod.ps1 -DllPath "path\to\SomeOtherMod.dll"
 
 $ErrorActionPreference = "Stop"
@@ -32,13 +35,15 @@ if (Test-Path $csprojPath) {
     }
 }
 
-if (-not $DllPath) {
-    $DllPath = Join-Path $PSScriptRoot "OmniExtractionToolkit\bin\Debug\net48\OmniExtractionToolkit.dll"
-}
+if (-not $ValidateProfile) {
+    if (-not $DllPath) {
+        $DllPath = Join-Path $PSScriptRoot "OmniExtractionToolkit\bin\Debug\net48\OmniExtractionToolkit.dll"
+    }
 
-if (-not (Test-Path $DllPath)) {
-    Write-Error "Mod DLL not found at: $DllPath (run 'dotnet build' first)."
-    exit 1
+    if (-not (Test-Path $DllPath)) {
+        Write-Error "Mod DLL not found at: $DllPath (run 'dotnet build' first)."
+        exit 1
+    }
 }
 
 $managedDir = Join-Path $GamePath "REPO_Data\Managed"
@@ -52,7 +57,11 @@ if (-not (Test-Path $cecilPath)) { Write-Error "Mono.Cecil.dll not found at: $ce
 Write-Host "================================================" -ForegroundColor Cyan
 Write-Host "      R.E.P.O. Offline Mod Validator            " -ForegroundColor Cyan
 Write-Host "================================================" -ForegroundColor Cyan
-Write-Host "Target DLL  : $DllPath" -ForegroundColor Gray
+if ($ValidateProfile) {
+    Write-Host "Mode        : Full Profile Scan ($bepPluginsDir)" -ForegroundColor Gray
+} else {
+    Write-Host "Target DLL  : $DllPath" -ForegroundColor Gray
+}
 Write-Host "Game Managed: $managedDir" -ForegroundColor Gray
 Write-Host "BepInEx Core: $bepCoreDir" -ForegroundColor Gray
 
@@ -140,11 +149,12 @@ public static class OfflineModValidator
             if (File.Exists(gameDll))
                 gameAsm = AssemblyDefinition.ReadAssembly(gameDll, new ReaderParameters { AssemblyResolver = resolver });
 
-            // Build lookup of all [PunRPC] methods in Assembly-CSharp
+            // Build lookup of all [PunRPC] methods in Assembly-CSharp and the mod assembly itself
             var punRpcMethods = new HashSet<string>(StringComparer.Ordinal);
-            if (gameAsm != null)
+            foreach (var asmMod in new[] { gameAsm?.MainModule, mod })
             {
-                foreach (var t in GetAllTypes(gameAsm.MainModule))
+                if (asmMod == null) continue;
+                foreach (var t in GetAllTypes(asmMod))
                 {
                     foreach (var m in t.Methods)
                     {
@@ -544,7 +554,20 @@ public static class OfflineModValidator
 
     private static string FindPrecedingRpcStringLiteral(Mono.Collections.Generic.Collection<Instruction> instrs, int callIdx)
     {
-        for (int j = callIdx - 1; j >= Math.Max(0, callIdx - 40); j--)
+        // PhotonView.RPC(string methodName, RpcTarget/Player target, params object[] parameters)
+        // Skip backwards past the params object[] array construction (newarr System.Object) so we don't grab strings inside the RPC arguments.
+        int searchFrom = callIdx - 1;
+        for (int j = callIdx - 1; j >= Math.Max(0, callIdx - 60); j--)
+        {
+            if (instrs[j].OpCode == OpCodes.Newarr && instrs[j].Operand is TypeReference tr && tr.FullName == "System.Object")
+            {
+                searchFrom = j - 1;
+                break;
+            }
+        }
+
+        // The methodName ldstr sits just before RpcTarget / target player + array length push (within ~6 instructions before newarr)
+        for (int j = searchFrom; j >= Math.Max(0, searchFrom - 6); j--)
         {
             if (instrs[j].OpCode == OpCodes.Ldstr && instrs[j].Operand is string s)
                 return s;
@@ -589,6 +612,37 @@ public static class OfflineModValidator
 
 if (-not ("OfflineModValidator" -as [type])) {
     Add-Type -TypeDefinition $validatorSource -ReferencedAssemblies @($cecilPath, "mscorlib", "netstandard", "System.Linq", "System.Collections", "System.Runtime")
+}
+
+if ($ValidateProfile) {
+    if (-not (Test-Path $bepPluginsDir)) {
+        Write-Error "BepInEx plugins directory not found: $bepPluginsDir"
+        exit 1
+    }
+    $pluginDlls = Get-ChildItem -Path $bepPluginsDir -Filter "*.dll" -Recurse | Sort-Object FullName
+    Write-Host "`nScanning $($pluginDlls.Count) plugin DLL(s) in profile..." -ForegroundColor Yellow
+
+    $totalErrors = 0
+    foreach ($dll in $pluginDlls) {
+        $rel = $dll.FullName.Substring($bepPluginsDir.Length).TrimStart('\')
+        $r = [OfflineModValidator]::Validate($dll.FullName, $managedDir, $bepCoreDir, $bepPluginsDir)
+        if ($r.Errors.Count -eq 0) {
+            Write-Host "  [PASS] $rel (Types:$($r.TypesChecked) Methods:$($r.MethodsChecked) Fields:$($r.FieldsChecked) Patches:$($r.HarmonyPatchesChecked) Traverse:$($r.TraverseChecks) RPCs:$($r.RpcChecks))" -ForegroundColor Green
+        } else {
+            Write-Host "  [FAIL] $rel ($($r.Errors.Count) error(s))" -ForegroundColor Red
+            foreach ($e in $r.Errors) { Write-Host "         $e" -ForegroundColor Red }
+            $totalErrors += $r.Errors.Count
+        }
+    }
+
+    Write-Host ""
+    if ($totalErrors -gt 0) {
+        Write-Host "PROFILE VALIDATION FAILED with $totalErrors error(s)." -ForegroundColor Red
+        exit 1
+    } else {
+        Write-Host "PROFILE VALIDATION PASSED! All $($pluginDlls.Count) plugin(s) resolved cleanly." -ForegroundColor Green
+        exit 0
+    }
 }
 
 Write-Host "`nRunning offline binary, Harmony, Traverse & Photon RPC checks..." -ForegroundColor Yellow

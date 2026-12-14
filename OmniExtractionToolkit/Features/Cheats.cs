@@ -22,7 +22,12 @@ namespace OmniExtractionToolkit.Features
                 if (avatar != null && Traverse.Create(avatar).Field<bool>("isLocal").Value)
                 {
                     bool infiniteOn = OmniExtractionToolkitPlugin.InfiniteHealth.Value;
-                    bool hotkeyPressed = Input.GetKeyDown(OmniExtractionToolkitPlugin.HealKey.Value);
+                    bool canUseHotkey = !SemiFunc.MenuLevel()
+                        && SemiFunc.NoTextInputsActive()
+                        && GameDirector.instance != null
+                        && GameDirector.instance.currentState == GameDirector.gameState.Main
+                        && (MenuManager.instance == null || Traverse.Create(MenuManager.instance).Field<int>("currentMenuState").Value == 1);
+                    bool hotkeyPressed = canUseHotkey && Input.GetKeyDown(OmniExtractionToolkitPlugin.HealKey.Value);
 
                     if (infiniteOn || hotkeyPressed)
                     {
@@ -184,6 +189,11 @@ namespace OmniExtractionToolkit.Features
                             //    (UpgradePlayer* methods are no longer [PunRPC] in current R.E.P.O.)
                             pv.RPC("TesterUpgradeCommandRPC", RpcTarget.Others, new object[] { targetID, upgradeName, value });
                         }
+                    }
+
+                    if (StatsUI.instance != null)
+                    {
+                        StatsUI.instance.Fetch();
                     }
                 }
                 finally

@@ -24,13 +24,16 @@ namespace OmniExtractionToolkit.Features
         private IEnumerator CreateUI()
         {
             yield return new WaitForSeconds(1.0f);
+            if (HUDCanvas.instance == null) yield break;
+            RectTransform canvasRect = HUDCanvas.instance.GetComponent<RectTransform>();
+            if (canvasRect == null) yield break;
+
             TMP_FontAsset font = null;
             if (ItemInfoUI.instance != null)
             {
                 var tmp = ItemInfoUI.instance.GetComponent<TextMeshProUGUI>();
                 if (tmp != null) font = tmp.font;
             }
-            RectTransform canvasRect = HUDCanvas.instance.GetComponent<RectTransform>();
 
             // 1. Map Tracker
             GameObject go = new GameObject("EnhancedMapTracker");
@@ -149,7 +152,7 @@ namespace OmniExtractionToolkit.Features
                     }
 
                     // 2. Network Sync (Master Client pushes, Clients pull)
-                    if (PhotonNetwork.InRoom)
+                    if (PhotonNetwork.InRoom && PhotonNetwork.CurrentRoom != null)
                     {
                         if (PhotonNetwork.IsMasterClient)
                         {

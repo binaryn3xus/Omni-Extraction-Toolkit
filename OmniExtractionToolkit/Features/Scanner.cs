@@ -16,6 +16,10 @@ namespace OmniExtractionToolkit.Features
         {
             static void Postfix()
             {
+                if (SemiFunc.MenuLevel() || !SemiFunc.NoTextInputsActive()) return;
+                if (GameDirector.instance == null || GameDirector.instance.currentState != GameDirector.gameState.Main) return;
+                if (MenuManager.instance != null && Traverse.Create(MenuManager.instance).Field<int>("currentMenuState").Value != 1) return;
+
                 bool keyPressed = SemiFunc.InputDown(ModInput.ScanInputKey) || Input.GetKeyDown(OmniExtractionToolkitPlugin.ScanKey.Value);
 
                 if (keyPressed)
@@ -36,6 +40,7 @@ namespace OmniExtractionToolkit.Features
 
             int mask = SemiFunc.LayerMaskGetPhysGrabObject();
             Collider[] colliders = Physics.OverlapSphere(pos, radius, mask);
+            HashSet<PhysGrabObject> scanned = new HashSet<PhysGrabObject>();
 
             foreach (Collider col in colliders)
             {
@@ -44,7 +49,7 @@ namespace OmniExtractionToolkit.Features
                 if (valObj != null)
                 {
                     PhysGrabObject pObj = Traverse.Create(valObj).Field<PhysGrabObject>("physGrabObject").Value;
-                    if (pObj != null)
+                    if (pObj != null && scanned.Add(pObj))
                     {
                         if (ValuableDiscover.instance != null)
                         {
@@ -60,7 +65,7 @@ namespace OmniExtractionToolkit.Features
                 if (valCust != null)
                 {
                     PhysGrabObject pObj = Traverse.Create(valCust).Field<PhysGrabObject>("physGrabObject").Value;
-                    if (pObj != null)
+                    if (pObj != null && scanned.Add(pObj))
                     {
                         if (ValuableDiscover.instance != null)
                         {

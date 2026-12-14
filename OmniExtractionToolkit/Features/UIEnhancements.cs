@@ -49,6 +49,7 @@ namespace OmniExtractionToolkit.Features
         {
             static void Prefix(PhysGrabber __instance)
             {
+                if (__instance != PhysGrabber.instance) return;
                 Traverse t = Traverse.Create(__instance);
                 t.Field("currentlyLookingAtPhysGrabObject").SetValue(null);
                 t.Field("currentlyLookingAtItemAttributes").SetValue(null);
@@ -56,6 +57,7 @@ namespace OmniExtractionToolkit.Features
 
             static void Postfix(PhysGrabber __instance)
             {
+                if (__instance != PhysGrabber.instance) return;
                 Traverse tGrabber = Traverse.Create(__instance);
                 PhysGrabObject o = tGrabber.Field<PhysGrabObject>("currentlyLookingAtPhysGrabObject").Value;
                 ItemAttributes attr = tGrabber.Field<ItemAttributes>("currentlyLookingAtItemAttributes").Value;
