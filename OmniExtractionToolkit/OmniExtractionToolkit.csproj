@@ -93,12 +93,6 @@
       <HintPath>$(ProfilePath)\BepInEx\core\0Harmony.dll</HintPath>
       <Private>false</Private>
     </Reference>
-
-    <!-- MenuLib Reference -->
-    <Reference Include="MenuLib">
-      <HintPath>$(ProfilePath)\BepInEx\plugins\nickklmao-MenuLib\MenuLib.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
   </ItemGroup>
 
   <Target Name="PostBuild" AfterTargets="PostBuildEvent">

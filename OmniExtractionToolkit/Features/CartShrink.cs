@@ -38,8 +38,8 @@ namespace OmniExtractionToolkit.Features
 
             if (rb != null)
             {
-                originalDrag = rb.drag;
-                originalAngularDrag = rb.angularDrag;
+                originalDrag = rb.linearDamping;
+                originalAngularDrag = rb.angularDamping;
             }
 
             // Cache colliders to modify bounciness later
@@ -58,7 +58,7 @@ namespace OmniExtractionToolkit.Features
             if (Time.time - lastCartScan > 3f)
             {
                 activeCarts.Clear();
-                activeCarts.AddRange(FindObjectsOfType<PhysGrabCart>());
+                activeCarts.AddRange(FindObjectsByType<PhysGrabCart>(FindObjectsSortMode.None));
                 lastCartScan = Time.time;
             }
 
@@ -158,8 +158,8 @@ namespace OmniExtractionToolkit.Features
                     
                     // COUNTER-BOUNCE: Increase drag significantly to compensate for lower mass and smaller size.
                     // We use an even higher multiplier (5.0) to combat scripted impulses.
-                    rb.drag = originalDrag + (1.0f / factor) * 5.0f;
-                    rb.angularDrag = originalAngularDrag + (1.0f / factor) * 5.0f;
+                    rb.linearDamping = originalDrag + (1.0f / factor) * 5.0f;
+                    rb.angularDamping = originalAngularDrag + (1.0f / factor) * 5.0f;
                     
                     // Kill natural bounciness of all colliders
                     foreach (var col in colliders)
@@ -167,7 +167,7 @@ namespace OmniExtractionToolkit.Features
                         if (col != null && col.material != null)
                         {
                             col.material.bounciness = 0f;
-                            col.material.bounceCombine = PhysicMaterialCombine.Minimum;
+                            col.material.bounceCombine = PhysicsMaterialCombine.Minimum;
                         }
                     }
 
@@ -183,9 +183,9 @@ namespace OmniExtractionToolkit.Features
             if (isShrunk && rb != null && !pObj.grabbed)
             {
                 float maxVel = 1.5f; // Tightened from 4.0
-                if (rb.velocity.magnitude > maxVel)
+                if (rb.linearVelocity.magnitude > maxVel)
                 {
-                    rb.velocity = Vector3.ClampMagnitude(rb.velocity, maxVel);
+                    rb.linearVelocity = Vector3.ClampMagnitude(rb.linearVelocity, maxVel);
                 }
             }
         }
@@ -195,8 +195,8 @@ namespace OmniExtractionToolkit.Features
             if (rb != null)
             {
                 rb.mass = pObj.massOriginal;
-                rb.drag = originalDrag;
-                rb.angularDrag = originalAngularDrag;
+                rb.linearDamping = originalDrag;
+                rb.angularDamping = originalAngularDrag;
 
                 // Restore bounciness
                 foreach (var col in colliders)
@@ -204,7 +204,7 @@ namespace OmniExtractionToolkit.Features
                     if (col != null && col.material != null)
                     {
                         col.material.bounciness = 0.4f; 
-                        col.material.bounceCombine = PhysicMaterialCombine.Average;
+                        col.material.bounceCombine = PhysicsMaterialCombine.Average;
                     }
                 }
 

@@ -33,6 +33,8 @@ namespace OmniExtractionToolkit
         public static ConfigEntry<bool> ShareTumbleWings;
         public static ConfigEntry<bool> ShareCrouchRest;
         public static ConfigEntry<bool> ShareThrowStrength;
+        public static ConfigEntry<bool> ShareMapPlayerCount;
+        public static ConfigEntry<bool> ShareDeathHeadBattery;
 
         // --- CHEAT SETTINGS (CLIENT-SIDE) ---
         public static ConfigEntry<bool> InfiniteHealth;
@@ -91,6 +93,8 @@ namespace OmniExtractionToolkit
             ShareTumbleWings = Config.Bind("Team Upgrades (Host Only)", "Tumble Wings Upgrade", true);
             ShareCrouchRest = Config.Bind("Team Upgrades (Host Only)", "Crouch Rest Upgrade", true);
             ShareThrowStrength = Config.Bind("Team Upgrades (Host Only)", "Throw Strength Upgrade", true);
+            ShareMapPlayerCount = Config.Bind("Team Upgrades (Host Only)", "Map Player Count Upgrade", true);
+            ShareDeathHeadBattery = Config.Bind("Team Upgrades (Host Only)", "Death Head Battery Upgrade", true);
 
             // Cheats (Client-Side)
             InfiniteHealth = Config.Bind("Cheats (Client-Side)", "Infinite Health", false, "Health bar stays at 100%. (Still feel damage effects)");

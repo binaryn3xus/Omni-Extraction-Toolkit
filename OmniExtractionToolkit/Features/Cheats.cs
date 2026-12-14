@@ -1,8 +1,8 @@
 using HarmonyLib;
 using UnityEngine;
+using System;
 using System.Collections.Generic;
 using Photon.Pun;
-using System.Reflection;
 using OmniExtractionToolkit;
 
 namespace OmniExtractionToolkit.Features
@@ -31,7 +31,14 @@ namespace OmniExtractionToolkit.Features
 
                         if (currentHealth < maxHealth)
                         {
-                            t.Field("health").SetValue(maxHealth);
+                            if (currentHealth > 0)
+                            {
+                                __instance.Heal(maxHealth - currentHealth, false);
+                            }
+                            else
+                            {
+                                t.Field("health").SetValue(maxHealth);
+                            }
                         }
                     }
                 }
@@ -39,50 +46,54 @@ namespace OmniExtractionToolkit.Features
         }
 
         // --- LOOT DAMAGE & REVERSE DAMAGE ---
-        [HarmonyPatch(typeof(PhysGrabObjectImpactDetector), "BreakRPC")]
+        [HarmonyPatch(typeof(PhysGrabObjectImpactDetector), "Break")]
         public static class LootDamage_Patch
         {
-            static void Prefix(PhysGrabObjectImpactDetector __instance, ref float valueLost, bool _loseValue, PhotonMessageInfo _info)
+            static void Prefix(PhysGrabObjectImpactDetector __instance, ref float valueLost, bool _forceBreak)
             {
-                // AUTHORITY FIX: The Host is the authority on item values and map goals.
-                // We apply the multiplier here so it affects all damage reported by any player.
-                if (PhotonNetwork.IsMasterClient && _loseValue)
+                // AUTHORITY FIX: Host/Singleplayer computes damage in Break() before broadcasting BreakRPC.
+                // Modifying valueLost here keeps singleplayer and all multiplayer clients (even vanilla) in sync.
+                if (!SemiFunc.IsMasterClientOrSingleplayer() || valueLost <= 0f) return;
+
+                Traverse tDet = Traverse.Create(__instance);
+                bool isIndestructible = tDet.Field<bool>("isIndestructible").Value;
+                bool loseValue = __instance.isValuable && (_forceBreak || (!isIndestructible && !__instance.destroyDisable));
+                if (!loseValue) return;
+
+                ValuableObject valObj = tDet.Field<ValuableObject>("valuableObject").Value;
+                if (valObj != null)
                 {
-                    ValuableObject valObj = Traverse.Create(__instance).Field<ValuableObject>("valuableObject").Value;
-                    if (valObj != null)
+                    float multiplier = OmniExtractionToolkitPlugin.DamageMultiplier.Value;
+                    Traverse tVal = Traverse.Create(valObj);
+                    float currentVal = tVal.Field<float>("dollarValueCurrent").Value;
+                    float originalVal = tVal.Field<float>("dollarValueOriginal").Value;
+
+                    if (multiplier < 0)
                     {
-                        float multiplier = OmniExtractionToolkitPlugin.DamageMultiplier.Value;
-                        Traverse tVal = Traverse.Create(valObj);
-                        float currentVal = tVal.Field<float>("dollarValueCurrent").Value;
-                        float originalVal = tVal.Field<float>("dollarValueOriginal").Value;
+                        float scalingRatio = (originalVal > 0) ? (currentVal / originalVal) : 1f;
+                        valueLost *= scalingRatio * multiplier;
+                    }
+                    else
+                    {
+                        valueLost *= multiplier;
+                    }
 
-                        if (multiplier < 0)
-                        {
-                            float scalingRatio = (originalVal > 0) ? (currentVal / originalVal) : 1f;
-                            valueLost *= scalingRatio * multiplier;
-                        }
-                        else
-                        {
-                            valueLost *= multiplier;
-                        }
+                    float newVal = currentVal - valueLost;
+                    if (newVal > 1000000000f)
+                    {
+                        valueLost = currentVal - 1000000000f;
+                    }
 
-                        float newVal = currentVal - valueLost;
-                        if (newVal > 1000000000f)
-                        {
-                            valueLost = currentVal - 1000000000f;
-                        }
+                    if (RoundDirector.instance != null)
+                    {
+                        Traverse t = Traverse.Create(RoundDirector.instance);
+                        long currentMax = t.Field<int>("haulGoalMax").Value;
+                        long newMax = currentMax - (int)valueLost;
 
-                        if (RoundDirector.instance != null)
-                        {
-                            Traverse t = Traverse.Create(RoundDirector.instance);
-                            long currentMax = t.Field<int>("haulGoalMax").Value;
-                            long newMax = currentMax - (int)valueLost; 
-                            
-                            if (newMax > 2100000000) newMax = 2100000000;
-                            if (newMax < 0) newMax = 0;
+                        if (newMax > 2100000000) newMax = 2100000000;
+                        if (newMax < 0) newMax = 0;
 
-                            t.Field("haulGoalMax").SetValue((int)newMax);
-                        }
+                        t.Field("haulGoalMax").SetValue((int)newMax);
                     }
                 }
             }
@@ -103,10 +114,20 @@ namespace OmniExtractionToolkit.Features
         [HarmonyPatch(typeof(RoundDirector), "Update")]
         public static class InfiniteBattery_Patch
         {
+            private static bool _applied = false;
+
             static void Postfix(RoundDirector __instance)
             {
                 if (OmniExtractionToolkitPlugin.InfiniteBattery.Value)
+                {
                     Traverse.Create(__instance).Field("debugInfiniteBattery").SetValue(true);
+                    _applied = true;
+                }
+                else if (_applied)
+                {
+                    Traverse.Create(__instance).Field("debugInfiniteBattery").SetValue(false);
+                    _applied = false;
+                }
             }
         }
 
@@ -114,10 +135,20 @@ namespace OmniExtractionToolkit.Features
         [HarmonyPatch(typeof(PlayerController), "Update")]
         public static class InfiniteStamina_Patch
         {
+            private static bool _applied = false;
+
             static void Postfix(PlayerController __instance)
             {
                 if (OmniExtractionToolkitPlugin.InfiniteStamina.Value)
+                {
                     __instance.DebugEnergy = true;
+                    _applied = true;
+                }
+                else if (_applied)
+                {
+                    __instance.DebugEnergy = false;
+                    _applied = false;
+                }
             }
         }
 
@@ -128,26 +159,30 @@ namespace OmniExtractionToolkit.Features
             private static bool _syncing = false;
             private static bool ShouldSync => OmniExtractionToolkitPlugin.ShareUpgrades.Value && !_syncing && PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient;
 
-            private static void SyncToAll(string _steamID, int value, string rpcMethodName)
+            private static void SyncToAll(string _steamID, int value, string upgradeName, Action<string, int> localApply)
             {
                 if (string.IsNullOrEmpty(_steamID) || PunManager.instance == null) return;
                 PhotonView pv = PunManager.instance.GetComponent<PhotonView>();
                 if (pv == null) return;
 
+                List<PlayerAvatar> players = SemiFunc.PlayerGetList();
+                if (players == null) return;
+
                 _syncing = true;
                 try
                 {
-                    foreach (PlayerAvatar player in Object.FindObjectsOfType<PlayerAvatar>())
+                    foreach (PlayerAvatar player in players)
                     {
+                        if (player == null) continue;
                         string targetID = SemiFunc.PlayerGetSteamID(player);
                         if (!string.IsNullOrEmpty(targetID) && targetID != _steamID)
                         {
                             // 1. Update the host's local state for this player
-                            MethodInfo m = typeof(PunManager).GetMethod(rpcMethodName);
-                            if (m != null) m.Invoke(PunManager.instance, new object[] { targetID, value });
+                            localApply(targetID, value);
 
-                            // 2. Broadcast the update to all other clients
-                            pv.RPC(rpcMethodName, RpcTarget.Others, new object[] { targetID, value });
+                            // 2. Broadcast via PunManager's master-only [PunRPC] TesterUpgradeCommandRPC
+                            //    (UpgradePlayer* methods are no longer [PunRPC] in current R.E.P.O.)
+                            pv.RPC("TesterUpgradeCommandRPC", RpcTarget.Others, new object[] { targetID, upgradeName, value });
                         }
                     }
                 }
@@ -157,17 +192,19 @@ namespace OmniExtractionToolkit.Features
                 }
             }
 
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerHealth")] static void H_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareHealth.Value) SyncToAll(_steamID, value, "UpgradePlayerHealth"); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerEnergy")] static void E_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareEnergy.Value) SyncToAll(_steamID, value, "UpgradePlayerEnergy"); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerSprintSpeed")] static void S_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareSprint.Value) SyncToAll(_steamID, value, "UpgradePlayerSprintSpeed"); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerGrabStrength")] static void GS_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareGrabStrength.Value) SyncToAll(_steamID, value, "UpgradePlayerGrabStrength"); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerGrabRange")] static void GR_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareGrabRange.Value) SyncToAll(_steamID, value, "UpgradePlayerGrabRange"); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerExtraJump")] static void J_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareExtraJump.Value) SyncToAll(_steamID, value, "UpgradePlayerExtraJump"); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerTumbleLaunch")] static void T_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareTumble.Value) SyncToAll(_steamID, value, "UpgradePlayerTumbleLaunch"); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerTumbleClimb")] static void TC_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareTumbleClimb.Value) SyncToAll(_steamID, value, "UpgradePlayerTumbleClimb"); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerTumbleWings")] static void TW_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareTumbleWings.Value) SyncToAll(_steamID, value, "UpgradePlayerTumbleWings"); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerCrouchRest")] static void CR_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareCrouchRest.Value) SyncToAll(_steamID, value, "UpgradePlayerCrouchRest"); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerThrowStrength")] static void TS_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareThrowStrength.Value) SyncToAll(_steamID, value, "UpgradePlayerThrowStrength"); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerHealth")] static void H_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareHealth.Value) SyncToAll(_steamID, value, "Health", (id, v) => PunManager.instance.UpgradePlayerHealth(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerEnergy")] static void E_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareEnergy.Value) SyncToAll(_steamID, value, "Stamina", (id, v) => PunManager.instance.UpgradePlayerEnergy(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerSprintSpeed")] static void S_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareSprint.Value) SyncToAll(_steamID, value, "Speed", (id, v) => PunManager.instance.UpgradePlayerSprintSpeed(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerGrabStrength")] static void GS_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareGrabStrength.Value) SyncToAll(_steamID, value, "Strength", (id, v) => PunManager.instance.UpgradePlayerGrabStrength(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerGrabRange")] static void GR_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareGrabRange.Value) SyncToAll(_steamID, value, "Range", (id, v) => PunManager.instance.UpgradePlayerGrabRange(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerExtraJump")] static void J_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareExtraJump.Value) SyncToAll(_steamID, value, "ExtraJump", (id, v) => PunManager.instance.UpgradePlayerExtraJump(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerTumbleLaunch")] static void T_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareTumble.Value) SyncToAll(_steamID, value, "Launch", (id, v) => PunManager.instance.UpgradePlayerTumbleLaunch(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerTumbleClimb")] static void TC_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareTumbleClimb.Value) SyncToAll(_steamID, value, "TumbleClimb", (id, v) => PunManager.instance.UpgradePlayerTumbleClimb(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerTumbleWings")] static void TW_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareTumbleWings.Value) SyncToAll(_steamID, value, "TumbleWings", (id, v) => PunManager.instance.UpgradePlayerTumbleWings(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerCrouchRest")] static void CR_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareCrouchRest.Value) SyncToAll(_steamID, value, "CrouchRest", (id, v) => PunManager.instance.UpgradePlayerCrouchRest(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerThrowStrength")] static void TS_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareThrowStrength.Value) SyncToAll(_steamID, value, "Throw", (id, v) => PunManager.instance.UpgradePlayerThrowStrength(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradeMapPlayerCount")] static void MPC_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareMapPlayerCount.Value) SyncToAll(_steamID, value, "MapPlayerCount", (id, v) => PunManager.instance.UpgradeMapPlayerCount(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradeDeathHeadBattery")] static void DHB_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareDeathHeadBattery.Value) SyncToAll(_steamID, value, "DeathHeadBattery", (id, v) => PunManager.instance.UpgradeDeathHeadBattery(id, v)); }
         }
     }
 }

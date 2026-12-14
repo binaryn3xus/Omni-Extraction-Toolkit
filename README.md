@@ -19,6 +19,10 @@ The ultimate salvage suite. Modernizes the R.E.P.O. interface and gameplay with 
 
 ## 🛠️ Developer Tools
 
+* **`ExtractGameSource.ps1`**: A PowerShell script to quickly decompile the latest installed R.E.P.O. `Assembly-CSharp.dll` into `/GameSource` using `dnSpy.Console.exe` (with `ilspycmd` fallback). Automatically skips re-extraction if the game DLL hasn't changed.
+  * Usage: `.\ExtractGameSource.ps1` (or `.\ExtractGameSource.ps1 -Force` / `-IncludeFirstpass`)
+* **`ValidateMod.ps1`**: Offline IL, Harmony patch, `Traverse` reflection, Photon `[PunRPC]`, and Thunderstore dependency validator—verifies your compiled mod against the installed game DLLs without launching Unity.
+  * Usage: `.\ValidateMod.ps1 -CheckDeps`
 * **`PackageMod.ps1`**: A PowerShell script to automate the building and packaging of mods into Thunderstore-ready `.zip` files.
   * Usage: `.\PackageMod.ps1 -Build`
 
