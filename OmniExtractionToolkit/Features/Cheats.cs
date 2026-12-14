@@ -108,10 +108,21 @@ namespace OmniExtractionToolkit.Features
         [HarmonyPatch(typeof(PlayerController), "Update")]
         public static class JumpHeight_Patch
         {
+            private static bool _applied = false;
+
             static void Postfix(PlayerController __instance)
             {
-                float originalJump = 20f;
-                __instance.JumpForce = originalJump * OmniExtractionToolkitPlugin.JumpHeightMultiplier.Value;
+                float mult = OmniExtractionToolkitPlugin.JumpHeightMultiplier.Value;
+                if (!Mathf.Approximately(mult, 1.0f))
+                {
+                    __instance.JumpForce = 20f * mult;
+                    _applied = true;
+                }
+                else if (_applied)
+                {
+                    __instance.JumpForce = 20f;
+                    _applied = false;
+                }
             }
         }
 

@@ -14,12 +14,20 @@ namespace OmniExtractionToolkit.Features
         private const string PropShrinkSpeed = "OmniShrinkSpeed";
         private const string PropShrinkField = "OmniShrinkField";
 
+        private const float MinReducedMass = 0.25f;
+        private const float ExitHysteresisMargin = 0.15f;
+        private const float ShrinkProtectionTime = 0.25f;
+        private const float ExpandProtectionTime = 0.35f;
+        private const float MaxRelativeLinearVelocity = 1.5f;
+        private const float MaxAngularVelocity = 4.0f;
+
         private PhysGrabObject pObj;
         private RoomVolumeCheck roomVolumeCheck;
+        private PhysGrabCart currentCart;
         private Vector3 originalScale;
         private Vector3 originalDetectionSize;
         private bool isShrunk = false;
-        private bool massModified = false;
+        private bool materialsModified = false;
         private Rigidbody rb;
         private float originalDrag;
         private float originalAngularDrag;
@@ -126,7 +134,13 @@ namespace OmniExtractionToolkit.Features
                 originalDetectionSize = roomVolumeCheck.currentSize;
             }
 
-            if (rb != null)
+            if (pObj != null)
+            {
+                Traverse tObj = Traverse.Create(pObj);
+                originalDrag = tObj.Field<float>("dragOriginal").Value;
+                originalAngularDrag = tObj.Field<float>("angularDragOriginal").Value;
+            }
+            else if (rb != null)
             {
                 originalDrag = rb.linearDamping;
                 originalAngularDrag = rb.angularDamping;
@@ -142,9 +156,35 @@ namespace OmniExtractionToolkit.Features
             }
         }
 
+        private void OnDisable()
+        {
+            RestoreOriginalMaterials();
+            currentCart = null;
+        }
+
+        private void OnDestroy()
+        {
+            RestoreOriginalMaterials();
+            currentCart = null;
+        }
+
+        private void GrantTransitionProtection(float graceSeconds)
+        {
+            if (!IsPhysicsAuthority() || pObj == null) return;
+            float currentTimer = Traverse.Create(pObj).Field<float>("timerAlterIndestructible").Value;
+            if (currentTimer < graceSeconds)
+            {
+                pObj.OverrideIndestructible(graceSeconds);
+            }
+        }
+
         private void Update()
         {
-            if (pObj == null || pObj.dead) return;
+            if (pObj == null || pObj.dead)
+            {
+                currentCart = null;
+                return;
+            }
 
             GetSyncedShrinkSettings(out bool shrinkEnabled, out float shrinkFactor, out float shrinkSpeed, out float fieldScale);
             bool isAuthority = IsPhysicsAuthority();
@@ -157,10 +197,13 @@ namespace OmniExtractionToolkit.Features
                 lastCartScan = Time.time;
             }
 
-            // 2. Check if we are inside any cart's storage area (using Host's synced fieldScale)
-            bool inAnyCart = false;
-            if (shrinkEnabled || (isAuthority && OmniExtractionToolkitPlugin.EnableWeightReduction.Value) || isShrunk || massModified)
+            // 2. Check if we are inside any cart's storage area (with exit hysteresis to prevent rim flickering)
+            PhysGrabCart matchedCart = null;
+            if (shrinkEnabled || (isAuthority && OmniExtractionToolkitPlugin.EnableWeightReduction.Value) || isShrunk || materialsModified)
             {
+                float margin = (isShrunk || materialsModified) ? ExitHysteresisMargin : 0f;
+                float maxCullDist = Mathf.Max(6f, 5.5f * fieldScale + margin + 1f);
+
                 foreach (var cart in activeCarts)
                 {
                     if (cart == null || cart.gameObject == null) continue;
@@ -168,18 +211,24 @@ namespace OmniExtractionToolkit.Features
                     Transform storageArea = Traverse.Create(cart).Field<Transform>("inCart").Value;
                     if (storageArea == null) continue;
 
-                    if (Vector3.Distance(transform.position, storageArea.position) > 6f) continue;
+                    if (Vector3.Distance(transform.position, storageArea.position) > maxCullDist) continue;
 
                     Vector3 localPos = storageArea.InverseTransformPoint(transform.position);
-                    if (Mathf.Abs(localPos.x) <= 1.2f * fieldScale && Mathf.Abs(localPos.z) <= 1.5f * fieldScale && localPos.y >= -0.5f * fieldScale && localPos.y <= 5f * fieldScale)
+                    if (Mathf.Abs(localPos.x) <= 1.2f * fieldScale + margin &&
+                        Mathf.Abs(localPos.z) <= 1.5f * fieldScale + margin &&
+                        localPos.y >= -0.5f * fieldScale - margin &&
+                        localPos.y <= 5.0f * fieldScale + margin)
                     {
-                        inAnyCart = true;
+                        matchedCart = cart;
                         break;
                     }
                 }
             }
 
-            // 3. Apply/Reset Visual Shrink (Synced on Host and Clients)
+            currentCart = matchedCart;
+            bool inAnyCart = matchedCart != null;
+
+            // 3. Apply/Reset Visual Shrink (Synced on Host and Modded Clients)
             if (shrinkEnabled && inAnyCart)
             {
                 ApplyShrink(shrinkFactor, shrinkSpeed);
@@ -189,16 +238,16 @@ namespace OmniExtractionToolkit.Features
                 ResetScale(shrinkSpeed);
             }
 
-            // 4. Apply/Reset Weight Reduction (Host / Singleplayer Physics Authority Only)
+            // 4. Apply/Reset Weight Reduction & Anti-Bounce Physics (Host / Singleplayer Authority Only)
             if (isAuthority)
             {
                 if (OmniExtractionToolkitPlugin.EnableWeightReduction.Value && inAnyCart)
                 {
                     ApplyWeightReduction(shrinkFactor);
                 }
-                else if (massModified)
+                else if (materialsModified)
                 {
-                    ResetMass();
+                    RestoreOriginalMaterials();
                 }
             }
         }
@@ -209,6 +258,9 @@ namespace OmniExtractionToolkit.Features
 
             if (Vector3.Distance(transform.localScale, targetScale) > 0.001f)
             {
+                // Protect item from collision damage while colliders resize
+                GrantTransitionProtection(ShrinkProtectionTime);
+
                 transform.localScale = Vector3.Lerp(transform.localScale, targetScale, Time.deltaTime * speed);
 
                 // Sync Detection Field Size
@@ -225,6 +277,9 @@ namespace OmniExtractionToolkit.Features
         {
             if (Vector3.Distance(transform.localScale, originalScale) > 0.001f)
             {
+                // Protect item from collision damage while colliders expand back out of cart
+                GrantTransitionProtection(ExpandProtectionTime);
+
                 transform.localScale = Vector3.Lerp(transform.localScale, originalScale, Time.deltaTime * speed);
 
                 // Sync Detection Field Size
@@ -235,6 +290,9 @@ namespace OmniExtractionToolkit.Features
             }
             else
             {
+                // Short grace window on the snap frame so final collider settle cannot shatter loot
+                GrantTransitionProtection(ExpandProtectionTime);
+
                 transform.localScale = originalScale;
                 if (roomVolumeCheck != null) roomVolumeCheck.currentSize = originalDetectionSize;
                 isShrunk = false;
@@ -243,67 +301,74 @@ namespace OmniExtractionToolkit.Features
 
         private void ApplyWeightReduction(float factor)
         {
-            if (rb != null)
+            if (rb == null || pObj == null) return;
+
+            float safeFactor = Mathf.Max(0.05f, factor);
+            float baseMass = (pObj.massOriginal > 0f) ? pObj.massOriginal : rb.mass;
+            float targetMass = Mathf.Min(baseMass, Mathf.Max(MinReducedMass, baseMass * safeFactor));
+
+            // Use R.E.P.O.'s native override APIs so we cooperate with drones, rotation, and auto-reset cleanly
+            pObj.OverrideMass(targetMass, 0.15f);
+
+            // Only apply heavy anti-bounce damping while NOT grabbed so lifting items out of a cart feels effortless
+            if (!pObj.grabbed)
             {
-                // LINKED: Weight uses the same factor as shrinking
-                float safeFactor = Mathf.Max(0.05f, factor);
-                float targetMass = pObj.massOriginal * safeFactor;
-                if (Mathf.Abs(rb.mass - targetMass) > 0.01f)
+                float extraDamping = (1.0f / safeFactor) * 5.0f;
+                pObj.OverrideDrag(originalDrag + extraDamping, 0.08f);
+                pObj.OverrideAngularDrag(originalAngularDrag + extraDamping, 0.08f);
+            }
+
+            if (!materialsModified)
+            {
+                PhysicsMaterial zeroBounce = GetZeroBounceMaterial();
+                foreach (var kvp in originalMaterials)
                 {
-                    rb.mass = targetMass;
-
-                    // COUNTER-BOUNCE: Increase damping significantly to compensate for lower mass and smaller size.
-                    rb.linearDamping = originalDrag + (1.0f / safeFactor) * 5.0f;
-                    rb.angularDamping = originalAngularDrag + (1.0f / safeFactor) * 5.0f;
-
-                    // Swap to shared zero-bounce material (avoids allocating per-collider clones)
-                    PhysicsMaterial zeroBounce = GetZeroBounceMaterial();
-                    foreach (var kvp in originalMaterials)
+                    if (kvp.Key != null)
                     {
-                        if (kvp.Key != null)
-                        {
-                            kvp.Key.sharedMaterial = zeroBounce;
-                        }
+                        kvp.Key.sharedMaterial = zeroBounce;
                     }
-
-                    massModified = true;
                 }
+                materialsModified = true;
             }
         }
 
         private void FixedUpdate()
         {
-            // EXTRA DAMPENING: Host-only velocity clamp for shrunk items to prevent "super-bounces"
-            // caused by scripts that add fixed impulse forces (like the square basketball).
-            if (isShrunk && IsPhysicsAuthority() && rb != null && pObj != null && !pObj.grabbed)
+            // EXTRA DAMPENING: Host-only velocity clamp relative to the cart's velocity so sprinting
+            // with a cart never drags shrunk items out the back, while still killing scripted super-bounces.
+            if (isShrunk && IsPhysicsAuthority() && rb != null && !rb.isKinematic && pObj != null && !pObj.grabbed)
             {
-                float maxVel = 1.5f;
-                if (rb.linearVelocity.magnitude > maxVel)
+                Vector3 cartVel = Vector3.zero;
+                if (currentCart != null)
                 {
-                    rb.linearVelocity = Vector3.ClampMagnitude(rb.linearVelocity, maxVel);
+                    cartVel = Traverse.Create(currentCart).Field<Vector3>("actualVelocity").Value;
+                }
+
+                Vector3 relVel = rb.linearVelocity - cartVel;
+                if (relVel.magnitude > MaxRelativeLinearVelocity)
+                {
+                    rb.linearVelocity = cartVel + Vector3.ClampMagnitude(relVel, MaxRelativeLinearVelocity);
+                }
+
+                if (rb.angularVelocity.magnitude > MaxAngularVelocity)
+                {
+                    rb.angularVelocity = Vector3.ClampMagnitude(rb.angularVelocity, MaxAngularVelocity);
                 }
             }
         }
 
-        private void ResetMass()
+        private void RestoreOriginalMaterials()
         {
-            if (rb != null)
+            if (!materialsModified) return;
+
+            foreach (var kvp in originalMaterials)
             {
-                rb.mass = pObj.massOriginal;
-                rb.linearDamping = originalDrag;
-                rb.angularDamping = originalAngularDrag;
-
-                // Restore each collider's exact original sharedMaterial
-                foreach (var kvp in originalMaterials)
+                if (kvp.Key != null)
                 {
-                    if (kvp.Key != null)
-                    {
-                        kvp.Key.sharedMaterial = kvp.Value;
-                    }
+                    kvp.Key.sharedMaterial = kvp.Value;
                 }
-
-                massModified = false;
             }
+            materialsModified = false;
         }
     }
 
