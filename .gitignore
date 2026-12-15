@@ -19,6 +19,7 @@ OmniExtractionToolkit/obj/
 ExampleMods/
 GameSource/
 *.zip
+.thunderstore-token
 
 # OS generated files
 .DS_Store

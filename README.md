@@ -23,9 +23,8 @@ The ultimate salvage suite. Modernizes the R.E.P.O. interface and gameplay with 
   * Usage: `.\ExtractGameSource.ps1` (optional: `-Force`, `-IncludeFirstpass`)
 * **`ValidateMod.ps1`**: Offline IL, Harmony patch, `Traverse` reflection, Photon `[PunRPC]`, and Thunderstore dependency validator—verifies your compiled mod (or your entire Thunderstore profile) against the installed game DLLs without launching Unity.
   * Usage: `.\ValidateMod.ps1 -CheckDeps` or `.\ValidateMod.ps1 -ValidateProfile`
-* **`PackageMod.ps1`**: Automates building and packaging mods into Thunderstore-ready `.zip` files.
-  * Usage: `.\PackageMod.ps1 -Build`
-* **GitHub Actions (`.github/workflows/publish-thunderstore.yml`)**: Automatically validates and publishes your attached `.zip` to Thunderstore whenever you publish a GitHub Release (requires `ThunderStore_Auth_Token` repo secret).
+* **`PackageMod.ps1`**: Automates building, validating, packaging into a Thunderstore-ready `.zip`, and publishing directly to Thunderstore via `tcli`.
+  * Usage: `.\PackageMod.ps1 -Build` or `.\PackageMod.ps1 -Build -Publish`
 
 ### Quick Update Workflow (After a Game Patch)
 ```powershell
@@ -33,7 +32,7 @@ The ultimate salvage suite. Modernizes the R.E.P.O. interface and gameplay with 
 dotnet build OmniExtractionToolkit\OmniExtractionToolkit.csproj
 .\ValidateMod.ps1 -CheckDeps
 .\ValidateMod.ps1 -ValidateProfile
-.\PackageMod.ps1 -Build
+.\PackageMod.ps1 -Build -Publish
 ```
 
 ---
