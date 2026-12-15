@@ -15,13 +15,15 @@ namespace OmniExtractionToolkit.Features
         private const string PropShrinkField = "OmniShrinkField";
 
         private const float MinReducedMass = 0.25f;
-        private const float ExitHysteresisMargin = 0.15f;
+        private const float ExitHysteresisMargin = 0.08f;
         private const float ShrinkProtectionTime = 0.25f;
         private const float ExpandProtectionTime = 0.35f;
-        private const float MaxRelativeLinearVelocity = 1.5f;
+        private const float MaxRelativeHorizontalVelocity = 1.5f;
+        private const float MaxRelativeUpwardVelocity = 0.8f;
         private const float MaxAngularVelocity = 4.0f;
 
         private PhysGrabObject pObj;
+        private PhysGrabObjectImpactDetector impactDetector;
         private RoomVolumeCheck roomVolumeCheck;
         private PhysGrabCart currentCart;
         private Vector3 originalScale;
@@ -124,6 +126,7 @@ namespace OmniExtractionToolkit.Features
         private void Start()
         {
             pObj = GetComponent<PhysGrabObject>();
+            impactDetector = GetComponent<PhysGrabObjectImpactDetector>();
             rb = GetComponent<Rigidbody>();
             roomVolumeCheck = GetComponent<RoomVolumeCheck>();
 
@@ -197,30 +200,52 @@ namespace OmniExtractionToolkit.Features
                 lastCartScan = Time.time;
             }
 
-            // 2. Check if we are inside any cart's storage area (with exit hysteresis to prevent rim flickering)
+            // 2. Check if we are inside any cart's storage area using vanilla cart trigger + exact BoxCollider distance
             PhysGrabCart matchedCart = null;
             if (shrinkEnabled || (isAuthority && OmniExtractionToolkitPlugin.EnableWeightReduction.Value) || isShrunk || materialsModified)
             {
-                float margin = (isShrunk || materialsModified) ? ExitHysteresisMargin : 0f;
-                float maxCullDist = Mathf.Max(6f, 5.5f * fieldScale + margin + 1f);
-
-                foreach (var cart in activeCarts)
+                // 2a. Fast path: vanilla trigger already confirmed this item is inside a PhysGrabCart (ignores truck/extraction safe zones)
+                if (impactDetector != null && impactDetector.inCart)
                 {
-                    if (cart == null || cart.gameObject == null) continue;
-
-                    Transform storageArea = Traverse.Create(cart).Field<Transform>("inCart").Value;
-                    if (storageArea == null) continue;
-
-                    if (Vector3.Distance(transform.position, storageArea.position) > maxCullDist) continue;
-
-                    Vector3 localPos = storageArea.InverseTransformPoint(transform.position);
-                    if (Mathf.Abs(localPos.x) <= 1.2f * fieldScale + margin &&
-                        Mathf.Abs(localPos.z) <= 1.5f * fieldScale + margin &&
-                        localPos.y >= -0.5f * fieldScale - margin &&
-                        localPos.y <= 5.0f * fieldScale + margin)
+                    PhysGrabCart detCart = Traverse.Create(impactDetector).Field<PhysGrabCart>("currentCart").Value;
+                    if (detCart != null)
                     {
-                        matchedCart = cart;
-                        break;
+                        matchedCart = detCart;
+                    }
+                }
+
+                // 2b. Exact world-space distance from each cart's inCart BoxCollider (works on both Host and Clients)
+                if (matchedCart == null)
+                {
+                    float hysteresis = (isShrunk || materialsModified) ? ExitHysteresisMargin : 0f;
+                    // fieldScale = 1.0 -> strictly inside/touching the cart box (0m outside);
+                    // fieldScale = 1.25 -> ~0.125m lip around the rim so items shrink as you lower them in.
+                    float maxOutsideDist = Mathf.Max(0f, (fieldScale - 1.0f) * 0.5f) + hysteresis;
+                    Vector3 midPos = pObj.midPoint;
+                    Vector3 basePos = transform.position;
+
+                    foreach (var cart in activeCarts)
+                    {
+                        if (cart == null || cart.gameObject == null) continue;
+
+                        Transform storageArea = Traverse.Create(cart).Field<Transform>("inCart").Value;
+                        if (storageArea == null) continue;
+
+                        BoxCollider cartBox = storageArea.GetComponent<BoxCollider>();
+                        if (cartBox != null && cartBox.enabled)
+                        {
+                            // Quick coarse distance cull before ClosestPoint
+                            float cullDist = cartBox.bounds.extents.magnitude + maxOutsideDist + 1.5f;
+                            if (Vector3.Distance(midPos, cartBox.bounds.center) > cullDist) continue;
+
+                            float distMid = Vector3.Distance(cartBox.ClosestPoint(midPos), midPos);
+                            float distBase = Vector3.Distance(cartBox.ClosestPoint(basePos), basePos);
+                            if (Mathf.Min(distMid, distBase) <= maxOutsideDist + 0.01f)
+                            {
+                                matchedCart = cart;
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -310,12 +335,10 @@ namespace OmniExtractionToolkit.Features
             // Use R.E.P.O.'s native override APIs so we cooperate with drones, rotation, and auto-reset cleanly
             pObj.OverrideMass(targetMass, 0.15f);
 
-            // Only apply heavy anti-bounce damping while NOT grabbed so lifting items out of a cart feels effortless
+            // Apply only mild angular damping while resting in cart (avoid high linear drag which makes items float down slowly)
             if (!pObj.grabbed)
             {
-                float extraDamping = (1.0f / safeFactor) * 5.0f;
-                pObj.OverrideDrag(originalDrag + extraDamping, 0.08f);
-                pObj.OverrideAngularDrag(originalAngularDrag + extraDamping, 0.08f);
+                pObj.OverrideAngularDrag(originalAngularDrag + 3.0f, 0.08f);
             }
 
             if (!materialsModified)
@@ -334,8 +357,9 @@ namespace OmniExtractionToolkit.Features
 
         private void FixedUpdate()
         {
-            // EXTRA DAMPENING: Host-only velocity clamp relative to the cart's velocity so sprinting
-            // with a cart never drags shrunk items out the back, while still killing scripted super-bounces.
+            // EXTRA DAMPENING: Host-only directional velocity clamp relative to the cart.
+            // Leaves downward gravity (-Y) untouched so items fall naturally into the cart,
+            // while killing upward/horizontal super-bounces and keeping items stable when sprinting.
             if (isShrunk && IsPhysicsAuthority() && rb != null && !rb.isKinematic && pObj != null && !pObj.grabbed)
             {
                 Vector3 cartVel = Vector3.zero;
@@ -345,9 +369,26 @@ namespace OmniExtractionToolkit.Features
                 }
 
                 Vector3 relVel = rb.linearVelocity - cartVel;
-                if (relVel.magnitude > MaxRelativeLinearVelocity)
+                bool clamped = false;
+
+                if (relVel.y > MaxRelativeUpwardVelocity)
                 {
-                    rb.linearVelocity = cartVel + Vector3.ClampMagnitude(relVel, MaxRelativeLinearVelocity);
+                    relVel.y = MaxRelativeUpwardVelocity;
+                    clamped = true;
+                }
+
+                Vector2 horiz = new Vector2(relVel.x, relVel.z);
+                if (horiz.magnitude > MaxRelativeHorizontalVelocity)
+                {
+                    horiz = horiz.normalized * MaxRelativeHorizontalVelocity;
+                    relVel.x = horiz.x;
+                    relVel.z = horiz.y;
+                    clamped = true;
+                }
+
+                if (clamped)
+                {
+                    rb.linearVelocity = cartVel + relVel;
                 }
 
                 if (rb.angularVelocity.magnitude > MaxAngularVelocity)

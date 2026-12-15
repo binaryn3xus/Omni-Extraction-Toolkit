@@ -1,0 +1,33 @@
+[config]
+schemaVersion = "0.0.1"
+
+[general]
+repository = "https://thunderstore.io"
+
+[package]
+namespace = "BinaryN3xus"
+name = "Omni_Extraction_Toolkit"
+versionNumber = "1.0.7"
+description = "The ultimate R.E.P.O. suite: Manual loot scanner, synced dynamic HUD, and team-shared upgrades. Features item shrinking, profit-buffing loot damage, and infinite resources. Clean, modular, and multiplayer ready."
+websiteUrl = "https://github.com/binaryn3xus/Omni-Extraction-Toolkit/"
+containsNsfwContent = false
+
+[package.dependencies]
+BepInEx-BepInExPack = "5.4.2305"
+REPOModding-REPOConfig = "1.3.0"
+REPOModding-MenuLib = "2.6.3"
+
+[build]
+icon = "./icon.png"
+readme = "./README.md"
+outdir = "../dist"
+
+[[build.copy]]
+source = "./bin/Debug/net48/OmniExtractionToolkit.dll"
+target = "plugins/"
+
+[publish]
+communities = [ "repo" ]
+
+[publish.categories]
+repo = [ "mods", "quality-of-life", "clientside", "serverside" ]

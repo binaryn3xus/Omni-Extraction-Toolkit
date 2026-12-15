@@ -1,0 +1,103 @@
+name: Publish to Thunderstore
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v1.0.7)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag & version
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${{ github.event.release.tag_name }}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Target Release Tag: ${TAG} (Version: ${VERSION})"
+
+      - name: Download release ZIP asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          gh release download "${{ steps.meta.outputs.tag }}" \
+            --pattern "*.zip" \
+            --dir release-assets
+          ls -la release-assets
+
+          ZIP_COUNT=$(find release-assets -maxdepth 1 -name "*.zip" | wc -l)
+          if [ "$ZIP_COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly 1 .zip asset attached to release ${{ steps.meta.outputs.tag }}, found ${ZIP_COUNT}."
+            exit 1
+          fi
+
+          ZIP_FILE=$(find release-assets -maxdepth 1 -name "*.zip" | head -n 1)
+          echo "ZIP_FILE=${ZIP_FILE}" >> "$GITHUB_ENV"
+
+      - name: Validate package ZIP contents & version
+        shell: bash
+        run: |
+          echo "Inspecting ${ZIP_FILE}..."
+          unzip -l "${ZIP_FILE}"
+
+          for required in "manifest.json" "README.md" "icon.png" "plugins/OmniExtractionToolkit.dll"; do
+            if ! unzip -l "${ZIP_FILE}" | grep -q "${required}"; then
+              echo "::error::Missing required file '${required}' inside ${ZIP_FILE}"
+              exit 1
+            fi
+          done
+
+          MANIFEST_VERSION=$(unzip -p "${ZIP_FILE}" manifest.json | jq -r '.version_number')
+          echo "manifest.json version : ${MANIFEST_VERSION}"
+          echo "Release tag version   : ${{ steps.meta.outputs.version }}"
+
+          if [ "${MANIFEST_VERSION}" != "${{ steps.meta.outputs.version }}" ]; then
+            echo "::error::Version mismatch! manifest.json has '${MANIFEST_VERSION}' but release tag is '${{ steps.meta.outputs.tag }}'."
+            exit 1
+          fi
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Install Thunderstore CLI (tcli)
+        run: dotnet tool install -g tcli
+
+      - name: Publish package to Thunderstore
+        env:
+          TCLI_AUTH_TOKEN: ${{ secrets.ThunderStore_Auth_Token }}
+        shell: bash
+        run: |
+          if [ -z "${TCLI_AUTH_TOKEN}" ]; then
+            echo "::error::Secret ThunderStore_Auth_Token is not configured in repository settings."
+            exit 1
+          fi
+
+          # Sync versionNumber in thunderstore.toml with the verified release version
+          sed -i "s/^versionNumber = .*/versionNumber = \"${{ steps.meta.outputs.version }}\"/" OmniExtractionToolkit/thunderstore.toml
+
+          tcli publish \
+            --config-path OmniExtractionToolkit/thunderstore.toml \
+            --file "${ZIP_FILE}" \
+            --token "${TCLI_AUTH_TOKEN}"
