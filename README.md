@@ -8,7 +8,7 @@ Welcome to the central repository for my R.E.P.O. modding projects. This workspa
 
 ### [💎 Omni-Extraction Toolkit](./OmniExtractionToolkit/)
 The ultimate salvage suite. Modernizes the R.E.P.O. interface and gameplay with tactical scanning, dynamic HUD tracking, and team synchronization.
-* **Status:** Active (v1.0.7 — Unity 6 compatible)
+* **Status:** Active (v1.0.8 — Unity 6 compatible)
 * **Type:** Hybrid (Client/Host)
 * [Mod README](./OmniExtractionToolkit/README.md) | [Known Issues](./OmniExtractionToolkit/KNOWN_ISSUES.md)
 

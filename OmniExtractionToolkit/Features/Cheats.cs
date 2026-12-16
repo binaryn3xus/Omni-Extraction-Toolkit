@@ -168,44 +168,106 @@ namespace OmniExtractionToolkit.Features
             }
         }
 
-        // --- SHARED UPGRADES ---
+        // --- SHARED UPGRADES (HIGHEST-LEVEL TEAM EQUALIZATION + LATE-JOINER CATCH-UP) ---
         [HarmonyPatch(typeof(PunManager))]
         public static class SharedUpgrades_Patch
         {
             private static bool _syncing = false;
-            private static bool ShouldSync => OmniExtractionToolkitPlugin.ShareUpgrades.Value && !_syncing && PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient;
+            private static float _nextPeriodicSyncTime = 0f;
+            private static float _mainStateReadyTime = float.MaxValue;
+            private static bool _wasInMainState = false;
+            // Track by PlayerAvatar InstanceID (not steamID) so a player who disconnects and reconnects
+            // mid-level always gets a fresh 2s settle window for their new avatar's LateStart()/Fetch().
+            private static readonly Dictionary<int, float> _avatarFirstSeenTime = new Dictionary<int, float>();
 
-            private static void SyncToAll(string _steamID, int value, string upgradeName, Action<string, int> localApply)
+            private static bool ShouldSync =>
+                OmniExtractionToolkitPlugin.ShareUpgrades.Value &&
+                !_syncing &&
+                PhotonNetwork.InRoom &&
+                PhotonNetwork.IsMasterClient;
+
+            private static void EqualizeUpgrade(
+                Dictionary<string, int> statDict,
+                string upgradeName,
+                Action<string, int> localApply,
+                List<PlayerAvatar> players,
+                PhotonView pv,
+                bool requireSettle)
             {
-                if (string.IsNullOrEmpty(_steamID) || PunManager.instance == null) return;
+                if (statDict == null) return;
+
+                // Determine the highest upgrade level across all currently connected players
+                int maxLevel = 0;
+                foreach (PlayerAvatar player in players)
+                {
+                    if (player == null) continue;
+                    string sid = SemiFunc.PlayerGetSteamID(player);
+                    if (string.IsNullOrEmpty(sid)) continue;
+
+                    if (statDict.TryGetValue(sid, out int lvl) && lvl > maxLevel)
+                    {
+                        maxLevel = lvl;
+                    }
+                }
+
+                if (maxLevel <= 0) return;
+
+                bool anyUpdated = false;
+                float now = Time.time;
+                HashSet<string> processedSteamIDs = new HashSet<string>();
+
+                foreach (PlayerAvatar player in players)
+                {
+                    if (player == null) continue;
+                    string targetID = SemiFunc.PlayerGetSteamID(player);
+                    if (string.IsNullOrEmpty(targetID) || !processedSteamIDs.Add(targetID)) continue;
+
+                    // When running periodic catch-up, wait 2s after this PlayerAvatar instance is first seen
+                    // so its LateStart()/Fetch()/PhysGrabber.LateStart() finishes reading initial StatsManager values.
+                    if (requireSettle)
+                    {
+                        int avatarId = player.GetInstanceID();
+                        if (!_avatarFirstSeenTime.TryGetValue(avatarId, out float seenAt))
+                        {
+                            _avatarFirstSeenTime[avatarId] = now;
+                            continue;
+                        }
+                        if (now - seenAt < 2.0f) continue;
+                    }
+
+                    int current = statDict.TryGetValue(targetID, out int cur) ? cur : 0;
+                    int delta = maxLevel - current;
+                    if (delta > 0)
+                    {
+                        // 1. Update Host's local state & apply right away if Host is target
+                        localApply(targetID, delta);
+
+                        // 2. Broadcast exact delta via PunManager's master-only [PunRPC] TesterUpgradeCommandRPC
+                        //    (works even for vanilla teammates without the mod!)
+                        pv.RPC("TesterUpgradeCommandRPC", RpcTarget.Others, new object[] { targetID, upgradeName, delta });
+                        anyUpdated = true;
+                    }
+                }
+
+                if (anyUpdated && StatsUI.instance != null)
+                {
+                    StatsUI.instance.Fetch();
+                }
+            }
+
+            private static void SyncSingleToHighest(Dictionary<string, int> statDict, string upgradeName, Action<string, int> localApply)
+            {
+                if (PunManager.instance == null || StatsManager.instance == null || statDict == null) return;
                 PhotonView pv = PunManager.instance.GetComponent<PhotonView>();
                 if (pv == null) return;
 
                 List<PlayerAvatar> players = SemiFunc.PlayerGetList();
-                if (players == null) return;
+                if (players == null || players.Count <= 1) return;
 
                 _syncing = true;
                 try
                 {
-                    foreach (PlayerAvatar player in players)
-                    {
-                        if (player == null) continue;
-                        string targetID = SemiFunc.PlayerGetSteamID(player);
-                        if (!string.IsNullOrEmpty(targetID) && targetID != _steamID)
-                        {
-                            // 1. Update the host's local state for this player
-                            localApply(targetID, value);
-
-                            // 2. Broadcast via PunManager's master-only [PunRPC] TesterUpgradeCommandRPC
-                            //    (UpgradePlayer* methods are no longer [PunRPC] in current R.E.P.O.)
-                            pv.RPC("TesterUpgradeCommandRPC", RpcTarget.Others, new object[] { targetID, upgradeName, value });
-                        }
-                    }
-
-                    if (StatsUI.instance != null)
-                    {
-                        StatsUI.instance.Fetch();
-                    }
+                    EqualizeUpgrade(statDict, upgradeName, localApply, players, pv, requireSettle: false);
                 }
                 finally
                 {
@@ -213,19 +275,111 @@ namespace OmniExtractionToolkit.Features
                 }
             }
 
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerHealth")] static void H_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareHealth.Value) SyncToAll(_steamID, value, "Health", (id, v) => PunManager.instance.UpgradePlayerHealth(id, v)); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerEnergy")] static void E_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareEnergy.Value) SyncToAll(_steamID, value, "Stamina", (id, v) => PunManager.instance.UpgradePlayerEnergy(id, v)); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerSprintSpeed")] static void S_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareSprint.Value) SyncToAll(_steamID, value, "Speed", (id, v) => PunManager.instance.UpgradePlayerSprintSpeed(id, v)); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerGrabStrength")] static void GS_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareGrabStrength.Value) SyncToAll(_steamID, value, "Strength", (id, v) => PunManager.instance.UpgradePlayerGrabStrength(id, v)); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerGrabRange")] static void GR_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareGrabRange.Value) SyncToAll(_steamID, value, "Range", (id, v) => PunManager.instance.UpgradePlayerGrabRange(id, v)); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerExtraJump")] static void J_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareExtraJump.Value) SyncToAll(_steamID, value, "ExtraJump", (id, v) => PunManager.instance.UpgradePlayerExtraJump(id, v)); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerTumbleLaunch")] static void T_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareTumble.Value) SyncToAll(_steamID, value, "Launch", (id, v) => PunManager.instance.UpgradePlayerTumbleLaunch(id, v)); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerTumbleClimb")] static void TC_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareTumbleClimb.Value) SyncToAll(_steamID, value, "TumbleClimb", (id, v) => PunManager.instance.UpgradePlayerTumbleClimb(id, v)); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerTumbleWings")] static void TW_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareTumbleWings.Value) SyncToAll(_steamID, value, "TumbleWings", (id, v) => PunManager.instance.UpgradePlayerTumbleWings(id, v)); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerCrouchRest")] static void CR_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareCrouchRest.Value) SyncToAll(_steamID, value, "CrouchRest", (id, v) => PunManager.instance.UpgradePlayerCrouchRest(id, v)); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerThrowStrength")] static void TS_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareThrowStrength.Value) SyncToAll(_steamID, value, "Throw", (id, v) => PunManager.instance.UpgradePlayerThrowStrength(id, v)); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradeMapPlayerCount")] static void MPC_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareMapPlayerCount.Value) SyncToAll(_steamID, value, "MapPlayerCount", (id, v) => PunManager.instance.UpgradeMapPlayerCount(id, v)); }
-            [HarmonyPostfix] [HarmonyPatch("UpgradeDeathHeadBattery")] static void DHB_P(string _steamID, int value) { if (ShouldSync && OmniExtractionToolkitPlugin.ShareDeathHeadBattery.Value) SyncToAll(_steamID, value, "DeathHeadBattery", (id, v) => PunManager.instance.UpgradeDeathHeadBattery(id, v)); }
+            [HarmonyPostfix]
+            [HarmonyPatch("Update")]
+            private static void PeriodicEqualizeCheck()
+            {
+                bool inMain = GameDirector.instance != null &&
+                              GameDirector.instance.currentState == GameDirector.gameState.Main &&
+                              !SemiFunc.MenuLevel() &&
+                              !SemiFunc.RunIsTutorial() &&
+                              LevelGenerator.Instance != null &&
+                              LevelGenerator.Instance.Generated &&
+                              StatsManager.instance != null &&
+                              StatsManager.instance.statsSynced;
+
+                if (!inMain)
+                {
+                    if (_wasInMainState)
+                    {
+                        _wasInMainState = false;
+                        _mainStateReadyTime = float.MaxValue;
+                        _avatarFirstSeenTime.Clear();
+                    }
+                    return;
+                }
+
+                float now = Time.time;
+                if (!_wasInMainState)
+                {
+                    _wasInMainState = true;
+                    _mainStateReadyTime = now + 2.0f;
+                    _avatarFirstSeenTime.Clear();
+                }
+
+                if (!ShouldSync || now < _mainStateReadyTime || now < _nextPeriodicSyncTime) return;
+                _nextPeriodicSyncTime = now + 2.0f;
+
+                if (PunManager.instance == null || StatsManager.instance == null) return;
+                PhotonView pv = PunManager.instance.GetComponent<PhotonView>();
+                if (pv == null) return;
+
+                List<PlayerAvatar> players = SemiFunc.PlayerGetList();
+                if (players == null || players.Count <= 1) return;
+
+                // Track active PlayerAvatar instance IDs and prune disconnected ones
+                HashSet<int> activeAvatarIds = new HashSet<int>();
+                foreach (PlayerAvatar player in players)
+                {
+                    if (player == null) continue;
+                    string sid = SemiFunc.PlayerGetSteamID(player);
+                    if (string.IsNullOrEmpty(sid)) continue;
+
+                    int avatarId = player.GetInstanceID();
+                    activeAvatarIds.Add(avatarId);
+                    if (!_avatarFirstSeenTime.ContainsKey(avatarId))
+                    {
+                        _avatarFirstSeenTime[avatarId] = now;
+                    }
+                }
+
+                if (_avatarFirstSeenTime.Count > activeAvatarIds.Count)
+                {
+                    List<int> staleIds = new List<int>();
+                    foreach (int id in _avatarFirstSeenTime.Keys)
+                    {
+                        if (!activeAvatarIds.Contains(id)) staleIds.Add(id);
+                    }
+                    foreach (int id in staleIds) _avatarFirstSeenTime.Remove(id);
+                }
+
+                StatsManager sm = StatsManager.instance;
+                _syncing = true;
+                try
+                {
+                    if (OmniExtractionToolkitPlugin.ShareHealth.Value) EqualizeUpgrade(sm.playerUpgradeHealth, "Health", (id, v) => PunManager.instance.UpgradePlayerHealth(id, v), players, pv, true);
+                    if (OmniExtractionToolkitPlugin.ShareEnergy.Value) EqualizeUpgrade(sm.playerUpgradeStamina, "Stamina", (id, v) => PunManager.instance.UpgradePlayerEnergy(id, v), players, pv, true);
+                    if (OmniExtractionToolkitPlugin.ShareSprint.Value) EqualizeUpgrade(sm.playerUpgradeSpeed, "Speed", (id, v) => PunManager.instance.UpgradePlayerSprintSpeed(id, v), players, pv, true);
+                    if (OmniExtractionToolkitPlugin.ShareGrabStrength.Value) EqualizeUpgrade(sm.playerUpgradeStrength, "Strength", (id, v) => PunManager.instance.UpgradePlayerGrabStrength(id, v), players, pv, true);
+                    if (OmniExtractionToolkitPlugin.ShareGrabRange.Value) EqualizeUpgrade(sm.playerUpgradeRange, "Range", (id, v) => PunManager.instance.UpgradePlayerGrabRange(id, v), players, pv, true);
+                    if (OmniExtractionToolkitPlugin.ShareExtraJump.Value) EqualizeUpgrade(sm.playerUpgradeExtraJump, "ExtraJump", (id, v) => PunManager.instance.UpgradePlayerExtraJump(id, v), players, pv, true);
+                    if (OmniExtractionToolkitPlugin.ShareTumble.Value) EqualizeUpgrade(sm.playerUpgradeLaunch, "Launch", (id, v) => PunManager.instance.UpgradePlayerTumbleLaunch(id, v), players, pv, true);
+                    if (OmniExtractionToolkitPlugin.ShareTumbleClimb.Value) EqualizeUpgrade(sm.playerUpgradeTumbleClimb, "TumbleClimb", (id, v) => PunManager.instance.UpgradePlayerTumbleClimb(id, v), players, pv, true);
+                    if (OmniExtractionToolkitPlugin.ShareTumbleWings.Value) EqualizeUpgrade(sm.playerUpgradeTumbleWings, "TumbleWings", (id, v) => PunManager.instance.UpgradePlayerTumbleWings(id, v), players, pv, true);
+                    if (OmniExtractionToolkitPlugin.ShareCrouchRest.Value) EqualizeUpgrade(sm.playerUpgradeCrouchRest, "CrouchRest", (id, v) => PunManager.instance.UpgradePlayerCrouchRest(id, v), players, pv, true);
+                    if (OmniExtractionToolkitPlugin.ShareThrowStrength.Value) EqualizeUpgrade(sm.playerUpgradeThrow, "Throw", (id, v) => PunManager.instance.UpgradePlayerThrowStrength(id, v), players, pv, true);
+                    if (OmniExtractionToolkitPlugin.ShareMapPlayerCount.Value) EqualizeUpgrade(sm.playerUpgradeMapPlayerCount, "MapPlayerCount", (id, v) => PunManager.instance.UpgradeMapPlayerCount(id, v), players, pv, true);
+                    if (OmniExtractionToolkitPlugin.ShareDeathHeadBattery.Value) EqualizeUpgrade(sm.playerUpgradeDeathHeadBattery, "DeathHeadBattery", (id, v) => PunManager.instance.UpgradeDeathHeadBattery(id, v), players, pv, true);
+                }
+                finally
+                {
+                    _syncing = false;
+                }
+            }
+
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerHealth")] static void H_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareHealth.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeHealth, "Health", (id, v) => PunManager.instance.UpgradePlayerHealth(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerEnergy")] static void E_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareEnergy.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeStamina, "Stamina", (id, v) => PunManager.instance.UpgradePlayerEnergy(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerSprintSpeed")] static void S_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareSprint.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeSpeed, "Speed", (id, v) => PunManager.instance.UpgradePlayerSprintSpeed(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerGrabStrength")] static void GS_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareGrabStrength.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeStrength, "Strength", (id, v) => PunManager.instance.UpgradePlayerGrabStrength(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerGrabRange")] static void GR_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareGrabRange.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeRange, "Range", (id, v) => PunManager.instance.UpgradePlayerGrabRange(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerExtraJump")] static void J_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareExtraJump.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeExtraJump, "ExtraJump", (id, v) => PunManager.instance.UpgradePlayerExtraJump(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerTumbleLaunch")] static void T_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareTumble.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeLaunch, "Launch", (id, v) => PunManager.instance.UpgradePlayerTumbleLaunch(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerTumbleClimb")] static void TC_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareTumbleClimb.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeTumbleClimb, "TumbleClimb", (id, v) => PunManager.instance.UpgradePlayerTumbleClimb(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerTumbleWings")] static void TW_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareTumbleWings.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeTumbleWings, "TumbleWings", (id, v) => PunManager.instance.UpgradePlayerTumbleWings(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerCrouchRest")] static void CR_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareCrouchRest.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeCrouchRest, "CrouchRest", (id, v) => PunManager.instance.UpgradePlayerCrouchRest(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradePlayerThrowStrength")] static void TS_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareThrowStrength.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeThrow, "Throw", (id, v) => PunManager.instance.UpgradePlayerThrowStrength(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradeMapPlayerCount")] static void MPC_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareMapPlayerCount.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeMapPlayerCount, "MapPlayerCount", (id, v) => PunManager.instance.UpgradeMapPlayerCount(id, v)); }
+            [HarmonyPostfix] [HarmonyPatch("UpgradeDeathHeadBattery")] static void DHB_P(int value) { if (value > 0 && ShouldSync && OmniExtractionToolkitPlugin.ShareDeathHeadBattery.Value && StatsManager.instance != null) SyncSingleToHighest(StatsManager.instance.playerUpgradeDeathHeadBattery, "DeathHeadBattery", (id, v) => PunManager.instance.UpgradeDeathHeadBattery(id, v)); }
         }
     }
 }

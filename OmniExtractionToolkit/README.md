@@ -37,7 +37,7 @@ The ultimate quality-of-life and cheat suite for R.E.P.O. Modernize your HUD, sy
 ## 👑 Host-Only Features (Multiplayer Ready)
 
 ### 👥 Shared Upgrades
-* **Team Progress**: Upgrades used by *anyone* are instantly shared with the **entire lobby**—including vanilla (unmodded) teammates.
+* **Team Equalization**: Automatically keeps the **entire lobby** synced to the highest level for each enabled upgrade—including late-joiners and vanilla (unmodded) teammates.
 * **All 13 Upgrades Supported**: Granular toggles for Health, Energy, Sprint Speed, Grab Strength, Grab Range, Extra Jump, Tumble Launch, Tumble Climb, Tumble Wings, Crouch Rest, Throw Strength, Map Player Count, and Death Head Battery.
 
 ### 🛒 Cart Shrinking

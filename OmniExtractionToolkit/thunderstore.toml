@@ -7,7 +7,7 @@ repository = "https://thunderstore.io"
 [package]
 namespace = "BinaryN3xus"
 name = "Omni_Extraction_Toolkit"
-versionNumber = "1.0.7"
+versionNumber = "1.0.8"
 description = "The ultimate R.E.P.O. suite: Manual loot scanner, synced dynamic HUD, and team-shared upgrades. Features item shrinking, profit-buffing loot damage, and infinite resources. Clean, modular, and multiplayer ready."
 websiteUrl = "https://github.com/binaryn3xus/Omni-Extraction-Toolkit/"
 containsNsfwContent = false
